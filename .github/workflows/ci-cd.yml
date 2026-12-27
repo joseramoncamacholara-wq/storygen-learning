@@ -172,7 +172,7 @@ jobs:
             --set-env-vars="GOOGLE_CLOUD_PROJECT=${{ env.PROJECT_ID }}" \
             --set-env-vars="GOOGLE_CLOUD_PROJECT_ID=${{ env.PROJECT_ID }}" \
             --set-env-vars="GENMEDIA_BUCKET=${{ env.BUCKET_NAME }}" \
-            --set-env-vars="GOOGLE_GENAI_USE_VERTEXAI=TRUE,GOOGLE_CLOUD_PROJECT=${{ env.PROJECT_ID }},GOOGLE_CLOUD_LOCATION=global" \
+            --set-env-vars="GOOGLE_GENAI_USE_VERTEXAI=TRUE,GOOGLE_CLOUD_LOCATION=global" \
             --set-env-vars="GOOGLE_CLOUD_REGION=${{ env.REGION }}" \
             --timeout=300 \
             --memory=${{ env.BACKEND_MEMORY }} \
