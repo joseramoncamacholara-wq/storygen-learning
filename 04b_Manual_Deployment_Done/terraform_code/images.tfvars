@@ -1,3 +1,3 @@
-# Generated image references - Tue Aug 19 22:01:12 PDT 2025
-backend_image = "us-central1-docker.pkg.dev/sdlcv3/storygen-repo/storygen-backend:latest"
-frontend_image = "us-central1-docker.pkg.dev/sdlcv3/storygen-repo/storygen-frontend:latest"
+# Generated image references - Sun Dec 27 06:57:10 AM UTC 2026
+backend_image = "us-west4-docker.pkg.dev/spring-gift-476818-b9/storygen-repo/storygen-backend:latest"
+frontend_image = "us-west4-docker.pkg.dev/spring-gift-476818-b9/storygen-repo/storygen-frontend:latest"

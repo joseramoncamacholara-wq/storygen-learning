@@ -1,9 +1,9 @@
-# Generated from .env - Tue Aug 19 22:01:45 PDT 2025
-project_id = "sdlcv3"
-region = "us-central1"
+# Generated from .env - Sun Dec 27 07:17:19 AM UTC 2026
+project_id = "spring-gift-476818-b9"
+region = "us-west4"
 backend_service_name = "genai-backend"
 frontend_service_name = "genai-frontend"
-bucket_name = "storygen-workshop"
-secret_name = "sdlcv3-api-secret"
+bucket_name = "spring-gift-476818-b9-bucket"
+secret_name = "storygen-google-api-key"
 min_instances = 0
 max_instances = 2

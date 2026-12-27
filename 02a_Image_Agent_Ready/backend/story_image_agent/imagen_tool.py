@@ -1,222 +1,208 @@
-import os
-import json
+import asyncio
 import base64
+import json
+import os
 import tempfile
-from typing import Dict, Any, List
-import vertexai
-from vertexai.preview.vision_models import ImageGenerationModel
-from google.adk.tools import BaseTool, ToolContext
-from google.cloud import storage
-from google.oauth2 import service_account
-from dotenv import load_dotenv
 import uuid
 from datetime import datetime
+from typing import Any, Dict
 
-load_dotenv()
+from google import genai
+from google.genai import types
+from google.adk.tools import BaseTool
+from google.cloud import storage
+from google.oauth2 import service_account
 
 
 class ImagenTool(BaseTool):
-    """
-    Custom ADK tool for generating images using Google Vertex AI Imagen.
-    Automatically stores images in GCS bucket to avoid MCP token payload issues.
-    """
-    
-    def __init__(self, project_id: str = None, location: str = "us-central1"):
+    """Generates children's book illustrations with Gemini Nano Banana 3 and uploads them to GCS."""
+
+    def __init__(self, project_id: str = None, location: str = "global"):
         super().__init__(
             name="generate_image",
-            description="Generate cartoon-style images (bold outlines, vibrant flat colors, minimal background) using Google Vertex AI Imagen with automatic bucket storage"
+            description="Generate cartoon-style children's book illustrations using Gemini Nano Banana 3 with automatic GCS bucket storage.",
         )
-        
-        self._project_id = project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GOOGLE_CLOUD_PROJECT_ID")
-        self._location = location
+        self._project_id = (
+            project_id
+            or os.getenv("GOOGLE_CLOUD_PROJECT")
+            or os.getenv("GOOGLE_CLOUD_PROJECT_ID")
+        )
+        # Nano Banana 3 requiere el extremo global
+        self._location = "global"
         self._bucket_name = os.getenv("GENMEDIA_BUCKET")
-        
+        self._model_id = "gemini-nano-banana-3"
+
         if not self._project_id:
-            raise ValueError("Google Cloud Project ID not configured. Please set GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable.")
-        
-        if not self._bucket_name:
-            print("⚠️  Warning: GENMEDIA_BUCKET not set. Images will be returned as base64 payloads which may cause token issues.")
-        
-        # Initialize Vertex AI
-        vertexai.init(project=self._project_id, location=self._location)
-        self._model = ImageGenerationModel.from_pretrained("imagegeneration@006")
-        
-        # Initialize GCS client if bucket is configured
+            raise ValueError(
+                "Google Cloud Project ID not configured. Set GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID."
+            )
+
+        # Cliente moderno google-genai en Vertex AI / Gemini Platform
+        self._client = genai.Client(
+            vertexai=True,
+            project=self._project_id,
+            location=self._location,
+        )
+
+        # Cliente de Google Cloud Storage
         self._storage_client = None
         if self._bucket_name:
             try:
                 creds_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
                 if creds_path and os.path.exists(creds_path):
                     credentials = service_account.Credentials.from_service_account_file(creds_path)
-                    self._storage_client = storage.Client(credentials=credentials, project=self._project_id)
+                    self._storage_client = storage.Client(
+                        credentials=credentials, project=self._project_id
+                    )
                 else:
-                    # Try default credentials
                     self._storage_client = storage.Client(project=self._project_id)
                 print(f"✅ GCS client initialized for bucket: {self._bucket_name}")
             except Exception as e:
-                print(f"⚠️  Failed to initialize GCS client: {e}")
+                print(f"⚠️ Failed to initialize GCS client: {e}")
                 self._storage_client = None
-    
+
     def get_json_schema(self) -> Dict[str, Any]:
-        """Return the JSON schema for this tool's parameters."""
         return {
             "type": "object",
             "properties": {
                 "prompt": {
                     "type": "string",
-                    "description": "Detailed text description of the image to generate"
+                    "description": "Detailed text description of the image to generate",
                 },
                 "negative_prompt": {
-                    "type": "string", 
+                    "type": "string",
                     "description": "What to avoid in the image (optional)",
-                    "default": "photorealistic, realistic, blurry, low quality, watermark, text overlay"
+                    "default": "photorealistic, realistic, blurry, low quality, watermark, text overlay",
                 },
                 "aspect_ratio": {
                     "type": "string",
-                    "description": "Image aspect ratio",
-                    "enum": ["1:1", "9:16", "16:9", "4:3", "3:4"],
-                    "default": "16:9"
+                    "description": "Aspect ratio (e.g., 1:1, 16:9, 4:3)",
+                    "default": "1:1",
                 },
                 "number_of_images": {
                     "type": "integer",
-                    "description": "Number of images to generate (1-4)",
-                    "minimum": 1,
-                    "maximum": 4,
-                    "default": 1
-                }
+                    "description": "Number of images to generate",
+                    "default": 1,
+                },
             },
-            "required": ["prompt"]
+            "required": ["prompt"],
         }
-    
-    async def run(self, ctx: ToolContext, **kwargs) -> str:
-        """Generate an image using Vertex AI Imagen and store in GCS bucket."""
+
+    def _generate_single_image_bytes(self, prompt: str, aspect_ratio: str) -> bytes:
+        import time
+        models_to_try = [self._model_id, self._model_id, "gemini-3.1-flash-image"]
+        last_error = None
+        for attempt, model_name in enumerate(models_to_try):
+            try:
+                response = self._client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_modalities=["IMAGE"],
+                        image_config=types.ImageConfig(aspect_ratio=aspect_ratio),
+                    ),
+                )
+                for candidate in response.candidates or []:
+                    for part in candidate.content.parts or []:
+                        if getattr(part, "inline_data", None) and part.inline_data.data:
+                            return part.inline_data.data
+            except Exception as e:
+                last_error = e
+                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                    wait_s = 6 * (attempt + 1)
+                    print(f"⏳ Rate limit en {model_name}, esperando {wait_s}s antes de reintentar...")
+                    time.sleep(wait_s)
+                    continue
+                raise
+        raise RuntimeError(f"Image generation failed after retries: {last_error}")
+
+    async def run(
+        self,
+        prompt: str,
+        negative_prompt: str = "photorealistic, blurry, low quality, watermark, text overlay",
+        aspect_ratio: str = "1:1",
+        number_of_images: int = 1,
+        **kwargs,
+    ) -> str:
         try:
-            prompt = kwargs.get("prompt", "")
-            negative_prompt = kwargs.get(
-                "negative_prompt",
-                "photorealistic, realistic, blurry, low quality, watermark, text overlay"
-            )
-            aspect_ratio = kwargs.get("aspect_ratio", "16:9")
-            number_of_images = kwargs.get("number_of_images", 1)
-            
-            if not prompt.strip():
-                return json.dumps({
-                    "error": "Prompt is required for image generation"
-                })
-            
-            # Apply strict cartoon style prefix
-            style_prefix = (
-                "Children's book illustration in cartoon style with bright vibrant colors, simple shapes, and friendly characters. "
-            )
-            full_prompt = f"{style_prefix} {prompt}".strip()
-            
-            print(f"🎨 Generating image with prompt: {full_prompt}")
-            
-            # Generate image using Vertex AI Imagen
-            response = self._model.generate_images(
-                prompt=full_prompt,
-                number_of_images=number_of_images,
-                negative_prompt=negative_prompt,
-                aspect_ratio=aspect_ratio
-            )
-            
-            # Access the images property of the response
-            images = response.images if hasattr(response, 'images') else []
-            
+            full_prompt = prompt
+            if negative_prompt:
+                full_prompt = f"{prompt}. Avoid: {negative_prompt}."
+
             image_results = []
-            
-            for i, image in enumerate(images):
+            for i in range(max(1, int(number_of_images))):
                 try:
-                    # Save to temporary file first
-                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as temp_file:
-                        image.save(location=temp_file.name)
-                        
-                        # If bucket is configured, upload to GCS
+                    img_bytes = await asyncio.to_thread(
+                        self._generate_single_image_bytes, full_prompt, aspect_ratio
+                    )
+
+                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                        tmp.write(img_bytes)
+                        temp_path = tmp.name
+
+                    try:
                         if self._storage_client and self._bucket_name:
-                            try:
-                                gcs_url = self._upload_to_bucket(temp_file.name, full_prompt, i)
-                                image_results.append({
+                            gcs_url = self._upload_to_bucket(temp_path, prompt, i)
+                            image_results.append(
+                                {
                                     "index": i,
                                     "gcs_url": gcs_url,
-                                    "format": "png",
-                                    "stored_in_bucket": True
-                                })
-                                print(f"✅ Image {i} uploaded to GCS: {gcs_url}")
-                            except Exception as e:
-                                print(f"❌ Failed to upload image {i} to bucket: {e}")
-                                # Fallback to base64 if bucket upload fails
-                                with open(temp_file.name, "rb") as img_file:
-                                    img_base64 = base64.b64encode(img_file.read()).decode('utf-8')
-                                    image_results.append({
-                                        "index": i,
-                                        "base64": img_base64,
-                                        "format": "png",
-                                        "stored_in_bucket": False,
-                                        "bucket_error": str(e)
-                                    })
+                                    "stored_in_bucket": True,
+                                }
+                            )
                         else:
-                            # No bucket configured, return base64
-                            with open(temp_file.name, "rb") as img_file:
-                                img_base64 = base64.b64encode(img_file.read()).decode('utf-8')
-                                image_results.append({
+                            b64_data = base64.b64encode(img_bytes).decode("utf-8")
+                            image_results.append(
+                                {
                                     "index": i,
-                                    "base64": img_base64,
-                                    "format": "png",
-                                    "stored_in_bucket": False
-                                })
-                        
-                        # Clean up temporary file
-                        os.unlink(temp_file.name)
-                        
+                                    "base64": b64_data,
+                                    "stored_in_bucket": False,
+                                }
+                            )
+                    finally:
+                        if os.path.exists(temp_path):
+                            os.unlink(temp_path)
+
                 except Exception as e:
-                    image_results.append({
-                        "index": i,
-                        "error": f"Failed to process image: {str(e)}"
-                    })
-            
-            # Count successful bucket uploads
-            bucket_uploads = sum(1 for result in image_results if result.get("stored_in_bucket", False))
-            
+                    image_results.append({"index": i, "error": f"Failed to process image: {str(e)}"})
+
+            bucket_uploads = sum(1 for r in image_results if r.get("stored_in_bucket", False))
             result = {
-                "success": True,
+                "success": any("gcs_url" in r or "base64" in r for r in image_results),
+                "model": self._model_id,
                 "images_generated": len(image_results),
                 "images_in_bucket": bucket_uploads,
                 "bucket_name": self._bucket_name if self._storage_client else None,
-                "token_safe": bucket_uploads > 0,  # Indicate if we avoided token issues
-                "images": image_results
+                "token_safe": bucket_uploads > 0,
+                "images": image_results,
             }
-            
-            return json.dumps(result)
-            
+            return json.dumps(result, ensure_ascii=False)
+
         except Exception as e:
-            return json.dumps({
-                "success": False,
-                "error": f"Image generation failed: {str(e)}"
-            })
+            return json.dumps({"success": False, "error": f"Image generation failed: {str(e)}"})
+
+    async def run_async(self, *, args: Dict[str, Any], tool_context: Any) -> str:
+        return await self.run(**args)
 
     def _upload_to_bucket(self, local_path: str, prompt: str, index: int) -> str:
-        """Upload image to GCS bucket and return public URL."""
         if not self._storage_client or not self._bucket_name:
             raise Exception("GCS client or bucket not configured")
-        
-        # Generate unique filename
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         unique_id = str(uuid.uuid4())[:8]
-        # Sanitize prompt for filename
-        safe_prompt = "".join(c for c in prompt[:30] if c.isalnum() or c in (' ', '-', '_')).rstrip()
-        safe_prompt = safe_prompt.replace(' ', '_')
-        
+        safe_prompt = "".join(c for c in prompt[:30] if c.isalnum() or c in (" ", "-", "_")).rstrip()
+        safe_prompt = safe_prompt.replace(" ", "_") or "scene"
+
         blob_name = f"generated_images/{timestamp}_{safe_prompt}_{index}_{unique_id}.png"
-        
-        # Upload to bucket
         bucket = self._storage_client.bucket(self._bucket_name)
         blob = bucket.blob(blob_name)
-        
-        with open(local_path, 'rb') as image_file:
-            blob.upload_from_file(image_file, content_type='image/png')
 
-        # Make the blob publicly readable
-        blob.make_public()
-        
-        # Return public HTTPS URL for browser display
-        return blob.public_url
+        with open(local_path, "rb") as image_file:
+            blob.upload_from_file(image_file, content_type="image/png")
+
+        try:
+            blob.make_public()
+            return blob.public_url
+        except Exception:
+            # Si el bucket usa Uniform Bucket-Level Access, devolvemos la URL pública directa
+            return f"https://storage.googleapis.com/{self._bucket_name}/{blob_name}"
