@@ -98,15 +98,20 @@ jobs:
               --project=${{ env.PROJECT_ID }}
             
             # Set the API key value from repository variables
+            if [ -n "${{ vars.GOOGLE_API_KEY }}" ]; then
               echo "Setting API key value..."
+              echo -n "${{ vars.GOOGLE_API_KEY }}" | gcloud secrets versions add ${{ env.SECRET_NAME }} \
                 --data-file=- \
                 --project=${{ env.PROJECT_ID }}
             else
+              echo "⚠️ GOOGLE_API_KEY not set. Please add it to repository variables."
             fi
           else
             echo "✅ Secret Manager secret already exists"
             # Update the secret value if provided
+            if [ -n "${{ vars.GOOGLE_API_KEY }}" ]; then
               echo "Updating API key value..."
+              echo -n "${{ vars.GOOGLE_API_KEY }}" | gcloud secrets versions add ${{ env.SECRET_NAME }} \
                 --data-file=- \
                 --project=${{ env.PROJECT_ID }}
             fi
